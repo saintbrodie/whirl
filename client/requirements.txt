@@ -1,0 +1,8 @@
+aiortc
+opencv-python
+numpy
+requests
+pyvirtualcam
+sounddevice
+customtkinter
+Pillow

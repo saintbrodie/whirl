@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+aiortc
+opencv-python
+numpy
+torch
+onnxruntime-gpu
+insightface
+python-multipart
+av
