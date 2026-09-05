@@ -1,12 +1,19 @@
 const els = {
   camera: document.querySelector('#camera'),
   engine: document.querySelector('#engine'),
+  engineMeta: document.querySelector('#engineMeta'),
   source: document.querySelector('#source'),
+  sourceName: document.querySelector('#sourceName'),
+  sourcePreview: document.querySelector('#sourcePreview'),
+  sourcePreviewFrame: document.querySelector('#sourcePreviewFrame'),
   start: document.querySelector('#start'),
   stop: document.querySelector('#stop'),
   local: document.querySelector('#local'),
   remote: document.querySelector('#remote'),
+  localState: document.querySelector('#localState'),
+  remoteState: document.querySelector('#remoteState'),
   status: document.querySelector('#status'),
+  statusDot: document.querySelector('.status-dot'),
   error: document.querySelector('#error'),
   processMs: document.querySelector('#processMs'),
   avgMs: document.querySelector('#avgMs'),
@@ -19,11 +26,19 @@ let pc = null;
 let localStream = null;
 let sessionId = null;
 let pollTimer = null;
+let sourcePreviewUrl = null;
 let config = { iceServers: [] };
+let models = [];
 
 function setStatus(text, active = false) {
   els.status.textContent = text;
   els.status.classList.toggle('active', active);
+  els.statusDot.classList.toggle('active', active);
+}
+
+function setPanelState(element, text, live = false) {
+  element.textContent = text;
+  element.classList.toggle('live', live);
 }
 
 function showError(error) {
@@ -37,11 +52,33 @@ async function jsonFetch(url, options = {}) {
   return body;
 }
 
+function updateEngineMeta() {
+  const model = models.find(item => item.name === els.engine.value);
+  els.engineMeta.replaceChildren();
+  if (!model) return;
+
+  const family = document.createElement('div');
+  const familyLabel = document.createElement('strong');
+  familyLabel.textContent = 'Family: ';
+  family.append(familyLabel, document.createTextNode(model.family || 'unknown'));
+
+  const details = document.createElement('div');
+  const detailParts = [];
+  if (model.input_size) detailParts.push(`${model.input_size}×${model.input_size}`);
+  if (model.license) detailParts.push(model.license);
+  if (!model.available) detailParts.push('model file missing');
+  details.textContent = detailParts.join(' · ') || 'Transport test mode';
+
+  els.engineMeta.append(family, details);
+}
+
 async function loadConfig() {
   config = await jsonFetch('/api/config');
   const result = await jsonFetch('/api/models');
+  models = result.models || [];
   els.engine.innerHTML = '';
-  for (const model of result.models) {
+
+  for (const model of models) {
     const option = document.createElement('option');
     option.value = model.name;
     option.textContent = `${model.label}${model.available ? '' : ' — model missing'}`;
@@ -49,6 +86,8 @@ async function loadConfig() {
     if (model.name === 'passthrough') option.selected = true;
     els.engine.appendChild(option);
   }
+
+  updateEngineMeta();
 }
 
 async function enumerateCameras() {
@@ -58,9 +97,11 @@ async function enumerateCameras() {
   } catch (error) {
     throw new Error(`Camera permission failed: ${error.message}`);
   }
+
   const devices = await navigator.mediaDevices.enumerateDevices();
   const cameras = devices.filter(device => device.kind === 'videoinput');
   els.camera.innerHTML = '';
+
   cameras.forEach((device, index) => {
     const option = document.createElement('option');
     option.value = device.deviceId;
@@ -76,19 +117,21 @@ async function ensureSession() {
   return sessionId;
 }
 
+async function uploadSource() {
+  const file = els.source.files?.[0];
+  if (!file || !sessionId) return;
+  const form = new FormData();
+  form.append('file', file);
+  await jsonFetch(`/api/sessions/${sessionId}/source`, { method: 'POST', body: form });
+}
+
 async function applyEngineAndSource() {
   await jsonFetch(`/api/sessions/${sessionId}/engine`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: els.engine.value }),
   });
-
-  const file = els.source.files?.[0];
-  if (file) {
-    const form = new FormData();
-    form.append('file', file);
-    await jsonFetch(`/api/sessions/${sessionId}/source`, { method: 'POST', body: form });
-  }
+  await uploadSource();
 }
 
 function waitForIceGathering(peer) {
@@ -107,6 +150,8 @@ function waitForIceGathering(peer) {
 async function start() {
   showError('');
   els.start.disabled = true;
+  setStatus('Starting');
+
   try {
     await ensureSession();
     await applyEngineAndSource();
@@ -120,6 +165,7 @@ async function start() {
 
     localStream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
     els.local.srcObject = localStream;
+    setPanelState(els.localState, 'Live', true);
 
     pc = new RTCPeerConnection({ iceServers: config.iceServers || [] });
     for (const track of localStream.getVideoTracks()) {
@@ -128,9 +174,15 @@ async function start() {
 
     pc.addEventListener('track', event => {
       els.remote.srcObject = event.streams[0] || new MediaStream([event.track]);
+      setPanelState(els.remoteState, 'Live', true);
     });
+
     pc.addEventListener('connectionstatechange', () => {
-      setStatus(pc.connectionState, pc.connectionState === 'connected');
+      const connected = pc?.connectionState === 'connected';
+      setStatus(pc?.connectionState || 'Idle', connected);
+      if (!connected && pc?.connectionState !== 'connecting') {
+        setPanelState(els.remoteState, 'Waiting');
+      }
     });
 
     const offer = await pc.createOffer();
@@ -164,35 +216,65 @@ function startStats() {
       els.frames.textContent = stats.frames_processed;
       els.dropped.textContent = stats.frames_dropped;
       els.activeEngine.textContent = stats.engine;
-    } catch (_) {}
+    } catch (_) {
+      // Keep the last good metrics on screen if one poll fails.
+    }
   }, 1000);
 }
 
 async function stop(deleteSession = true) {
   clearInterval(pollTimer);
   pollTimer = null;
+
   if (pc) {
     pc.close();
     pc = null;
   }
+
   if (localStream) {
     localStream.getTracks().forEach(track => track.stop());
     localStream = null;
   }
+
   els.local.srcObject = null;
   els.remote.srcObject = null;
+  setPanelState(els.localState, 'Waiting');
+  setPanelState(els.remoteState, 'Waiting');
+
   if (deleteSession && sessionId) {
-    try { await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' }); } catch (_) {}
+    try {
+      await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
+    } catch (_) {
+      // The session may already be gone if the server disconnected.
+    }
     sessionId = null;
   }
+
   setStatus('Idle');
   els.start.disabled = false;
   els.stop.disabled = true;
 }
 
+function showSourcePreview() {
+  const file = els.source.files?.[0];
+  if (!file) {
+    els.sourceName.textContent = 'No source selected';
+    els.sourcePreviewFrame.classList.remove('has-image');
+    els.sourcePreview.removeAttribute('src');
+    return;
+  }
+
+  if (sourcePreviewUrl) URL.revokeObjectURL(sourcePreviewUrl);
+  sourcePreviewUrl = URL.createObjectURL(file);
+  els.sourcePreview.src = sourcePreviewUrl;
+  els.sourcePreviewFrame.classList.add('has-image');
+  els.sourceName.textContent = file.name;
+}
+
 els.start.addEventListener('click', start);
 els.stop.addEventListener('click', () => stop(true));
 els.engine.addEventListener('change', async () => {
+  updateEngineMeta();
   if (!sessionId) return;
   try {
     await applyEngineAndSource();
@@ -201,16 +283,18 @@ els.engine.addEventListener('change', async () => {
   }
 });
 els.source.addEventListener('change', async () => {
+  showSourcePreview();
   if (!sessionId || !els.source.files?.[0]) return;
   try {
-    const form = new FormData();
-    form.append('file', els.source.files[0]);
-    await jsonFetch(`/api/sessions/${sessionId}/source`, { method: 'POST', body: form });
+    await uploadSource();
   } catch (error) {
     showError(error.message || error);
   }
 });
-window.addEventListener('beforeunload', () => stop(true));
+window.addEventListener('beforeunload', () => {
+  if (sourcePreviewUrl) URL.revokeObjectURL(sourcePreviewUrl);
+  stop(true);
+});
 
 (async () => {
   try {
