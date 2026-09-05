@@ -1,99 +1,138 @@
+from __future__ import annotations
 
-import logging
-import uuid
 import asyncio
-import json
-import os
-import sys
+from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
-from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
-from aiortc.contrib.media import MediaRelay
+import cv2
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-# Add project root to path to import common
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from .engines.registry import EngineRegistry
+from .rtc import LatestFrameTransformTrack
+from .session import SessionStore
+from .settings import settings
 
-from common.config import Config
-from server.processors import VideoProcessor, AudioProcessor
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("server")
+ROOT = Path(__file__).resolve().parents[1]
+WEB_DIR = ROOT / "web"
 
-app = FastAPI()
-relay = MediaRelay()
+registry = EngineRegistry(settings.models_dir)
+sessions = SessionStore(registry)
+app = FastAPI(title="Whirl", version="0.2.0")
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
-# Global processors (loaded on startup ideally, or lazy loaded)
-video_processor = VideoProcessor()
-audio_processor = AudioProcessor()
 
-class VideoTransformTrack(MediaStreamTrack):
-    kind = "video"
+@app.get("/")
+async def index():
+    return FileResponse(WEB_DIR / "index.html")
 
-    def __init__(self, track):
-        super().__init__()
-        self.track = track
 
-    async def recv(self):
-        frame = await self.track.recv()
-        
-        # Convert to numpy
-        img = frame.to_ndarray(format="bgr24")
-        
-        # Process
-        processed_img = video_processor.process_frame(img)
-        
-        # Rebuild frame
-        new_frame = frame.from_ndarray(processed_img, format="bgr24")
-        new_frame.pts = frame.pts
-        new_frame.time_base = frame.time_base
-        return new_frame
+@app.get("/api/config")
+async def config():
+    return {"iceServers": settings.browser_ice_servers()}
 
-class AudioTransformTrack(MediaStreamTrack):
-    kind = "audio"
 
-    def __init__(self, track):
-        super().__init__()
-        self.track = track
+@app.get("/api/models")
+async def models():
+    return {"models": registry.describe()}
 
-    async def recv(self):
-        frame = await self.track.recv()
-        
-        # Convert to numpy (layout='mono' or 'stereo' depending on track)
-        # aiortc audio frames are typically pcm_s16 or fltp
-        # simple pass-through for now in the track wrapper, usually 
-        # complex audio processing needs buffering to accumulating enough samples for RVC
-        
-        return frame
 
-@app.post("/offer")
-async def offer(request: Request):
+@app.post("/api/sessions")
+async def create_session():
+    session = sessions.create()
+    return {"id": session.id}
+
+
+def _session_or_404(session_id: str):
+    try:
+        return sessions.get(session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str):
+    await sessions.delete(session_id)
+    return {"ok": True}
+
+
+@app.put("/api/sessions/{session_id}/engine")
+async def set_engine(session_id: str, request: Request):
+    session = _session_or_404(session_id)
+    body = await request.json()
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise HTTPException(status_code=400, detail="Missing engine name")
+    try:
+        await session.set_engine(name)
+    except (KeyError, FileNotFoundError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return session.snapshot()
+
+
+@app.post("/api/sessions/{session_id}/source")
+async def set_source(session_id: str, file: UploadFile = File(...)):
+    session = _session_or_404(session_id)
+    payload = await file.read()
+    image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(status_code=400, detail="Could not decode source image")
+    try:
+        await session.set_source(image)
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return session.snapshot()
+
+
+@app.get("/api/sessions/{session_id}/stats")
+async def stats(session_id: str):
+    return _session_or_404(session_id).snapshot()
+
+
+@app.post("/api/sessions/{session_id}/offer")
+async def offer(session_id: str, request: Request):
+    session = _session_or_404(session_id)
     params = await request.json()
-    offer = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
+    try:
+        remote = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail="Invalid SDP offer") from exc
 
-    pc = RTCPeerConnection()
-    # TODO: Manage pcs better (cleanup on close)
-    
-    @pc.on("iceconnectionstatechange")
-    async def on_iceconnectionstatechange():
-        logger.info(f"ICE connection state is {pc.iceConnectionState}")
-        if pc.iceConnectionState == "failed":
-            await pc.close()
+    if session.pc:
+        await session.pc.close()
+
+    pc = RTCPeerConnection(configuration=settings.rtc_configuration())
+    session.pc = pc
 
     @pc.on("track")
     def on_track(track):
-        logger.info(f"Track received: {track.kind}")
         if track.kind == "video":
-            pc.addTrack(VideoTransformTrack(relay.subscribe(track)))
-        elif track.kind == "audio":
-            pc.addTrack(AudioTransformTrack(relay.subscribe(track)))
+            pc.addTrack(LatestFrameTransformTrack(track, session))
 
-    await pc.setRemoteDescription(offer)
+    @pc.on("connectionstatechange")
+    async def on_connectionstatechange():
+        if pc.connectionState in {"failed", "closed"}:
+            await pc.close()
+
+    await pc.setRemoteDescription(remote)
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)
 
     return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
 
+
+@app.on_event("shutdown")
+async def shutdown():
+    await asyncio.gather(
+        *(sessions.delete(session_id) for session_id in list(sessions._sessions.keys())),
+        return_exceptions=True,
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host=Config.HOST, port=Config.PORT)
+
+    uvicorn.run("server.main:app", host=settings.host, port=settings.port, reload=False)

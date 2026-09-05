@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Whirl</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <p class="eyebrow">REMOTE REALTIME FACE SWAP</p>
+        <h1>Whirl</h1>
+        <p class="lede">Capture here. Swap on the GPU server. Return over WebRTC.</p>
+      </div>
+      <span id="status" class="status">Idle</span>
+    </header>
+
+    <section class="controls card">
+      <label>
+        Camera
+        <select id="camera"></select>
+      </label>
+      <label>
+        Engine
+        <select id="engine"></select>
+      </label>
+      <label class="source-label">
+        Source face
+        <input id="source" type="file" accept="image/*" />
+      </label>
+      <div class="buttons">
+        <button id="start">Start</button>
+        <button id="stop" class="secondary" disabled>Stop</button>
+      </div>
+      <p id="error" class="error"></p>
+    </section>
+
+    <section class="videos">
+      <article class="card video-card">
+        <div class="card-title">Original</div>
+        <video id="local" autoplay muted playsinline></video>
+      </article>
+      <article class="card video-card">
+        <div class="card-title">Processed</div>
+        <video id="remote" autoplay playsinline></video>
+      </article>
+    </section>
+
+    <section class="stats card">
+      <div><span>Process</span><strong id="processMs">—</strong></div>
+      <div><span>Average</span><strong id="avgMs">—</strong></div>
+      <div><span>Frames</span><strong id="frames">—</strong></div>
+      <div><span>Dropped</span><strong id="dropped">—</strong></div>
+      <div><span>Engine</span><strong id="activeEngine">—</strong></div>
+    </section>
+
+    <footer>
+      Webcam capture requires HTTPS when Whirl is accessed from another computer. Localhost is exempt.
+    </footer>
+  </main>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
