@@ -3,63 +3,187 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Whirl</title>
+  <meta name="theme-color" content="#864aa5" />
+  <title>Whirl — Live Studio</title>
+  <link rel="icon" href="/static/assets/whirl-mark.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <main class="shell">
-    <header>
-      <div>
-        <p class="eyebrow">REMOTE REALTIME FACE SWAP</p>
-        <h1>Whirl</h1>
-        <p class="lede">Capture here. Swap on the GPU server. Return over WebRTC.</p>
+  <div class="app-shell">
+    <header class="masthead">
+      <div class="brand-block" aria-label="Whirl">
+        <img src="/static/assets/whirl-logo.svg" alt="Whirl" />
       </div>
-      <span id="status" class="status">Idle</span>
+
+      <div class="masthead-title">
+        <span class="utility-label">REMOTE REALTIME FACE SYSTEM</span>
+        <strong>Live Studio</strong>
+      </div>
+
+      <div class="masthead-status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <div>
+          <span class="utility-label">SESSION</span>
+          <span id="status" class="status">Idle</span>
+        </div>
+      </div>
     </header>
 
-    <section class="controls card">
-      <label>
-        Camera
-        <select id="camera"></select>
-      </label>
-      <label>
-        Engine
-        <select id="engine"></select>
-      </label>
-      <label class="source-label">
-        Source face
-        <input id="source" type="file" accept="image/*" />
-      </label>
-      <div class="buttons">
-        <button id="start">Start</button>
-        <button id="stop" class="secondary" disabled>Stop</button>
+    <main class="workspace">
+      <aside class="control-rail" aria-label="Whirl controls">
+        <section class="rail-section">
+          <div class="section-heading">
+            <span class="section-number">01</span>
+            <h2>Capture</h2>
+          </div>
+
+          <label class="field-label" for="camera">Camera</label>
+          <div class="select-wrap">
+            <select id="camera"></select>
+          </div>
+          <p class="field-note">The browser captures the camera attached to this computer.</p>
+        </section>
+
+        <section class="rail-section">
+          <div class="section-heading">
+            <span class="section-number">02</span>
+            <h2>Identity</h2>
+          </div>
+
+          <div class="source-preview" id="sourcePreviewFrame">
+            <img id="sourcePreview" alt="Selected source face preview" />
+            <div id="sourcePlaceholder" class="source-placeholder">
+              <img src="/static/assets/whirl-mark.svg" alt="" aria-hidden="true" />
+              <span>Source face</span>
+            </div>
+          </div>
+
+          <input id="source" class="visually-hidden" type="file" accept="image/*" />
+          <label class="file-button" for="source">Choose image</label>
+          <p id="sourceName" class="file-name">No source selected</p>
+        </section>
+
+        <section class="rail-section">
+          <div class="section-heading">
+            <span class="section-number">03</span>
+            <h2>Engine</h2>
+          </div>
+
+          <label class="field-label" for="engine">Face swap model</label>
+          <div class="select-wrap">
+            <select id="engine"></select>
+          </div>
+          <div id="engineMeta" class="engine-meta" aria-live="polite"></div>
+        </section>
+
+        <section class="rail-actions">
+          <button id="start" class="button button-primary" type="button">
+            <span>Start session</span>
+            <span aria-hidden="true">→</span>
+          </button>
+          <button id="stop" class="button button-secondary" type="button" disabled>Stop</button>
+          <p id="error" class="error" role="alert"></p>
+        </section>
+      </aside>
+
+      <section class="studio" aria-label="Live video workspace">
+        <header class="studio-header">
+          <div>
+            <span class="utility-label">LIVE WORKSPACE</span>
+            <h1>Camera <span>→</span> GPU <span>→</span> Camera</h1>
+          </div>
+          <p>Remote compute. Local capture. Latest frame wins.</p>
+        </header>
+
+        <div class="video-grid">
+          <article class="video-panel">
+            <header class="panel-heading">
+              <div>
+                <span class="panel-index">INPUT</span>
+                <strong>Local camera</strong>
+              </div>
+              <span id="localState" class="panel-state">Waiting</span>
+            </header>
+            <div class="video-stage">
+              <video id="local" autoplay muted playsinline></video>
+              <span class="video-corner-label">CLIENT</span>
+            </div>
+          </article>
+
+          <article class="video-panel video-panel-output">
+            <header class="panel-heading">
+              <div>
+                <span class="panel-index">OUTPUT</span>
+                <strong>Processed stream</strong>
+              </div>
+              <span id="remoteState" class="panel-state">Waiting</span>
+            </header>
+            <div class="video-stage">
+              <video id="remote" autoplay playsinline></video>
+              <span class="video-corner-label">GPU RETURN</span>
+            </div>
+          </article>
+        </div>
+
+        <section class="metrics" aria-label="Session metrics">
+          <div class="metric">
+            <span>LAST PROCESS</span>
+            <strong id="processMs">—</strong>
+            <small>server inference</small>
+          </div>
+          <div class="metric">
+            <span>AVERAGE</span>
+            <strong id="avgMs">—</strong>
+            <small>process time</small>
+          </div>
+          <div class="metric">
+            <span>FRAMES</span>
+            <strong id="frames">—</strong>
+            <small>processed</small>
+          </div>
+          <div class="metric">
+            <span>DROPPED</span>
+            <strong id="dropped">—</strong>
+            <small>stale frames</small>
+          </div>
+          <div class="metric metric-engine">
+            <span>ENGINE</span>
+            <strong id="activeEngine">—</strong>
+            <small>active backend</small>
+          </div>
+        </section>
+
+        <div class="info-grid">
+          <article class="info-block">
+            <span class="info-number">A</span>
+            <div>
+              <span class="utility-label">TRANSPORT</span>
+              <h3>WebRTC round trip</h3>
+              <p>The GPU server processes only the newest available frame instead of building a latency-heavy queue.</p>
+            </div>
+          </article>
+          <article class="info-block">
+            <span class="info-number">B</span>
+            <div>
+              <span class="utility-label">OUTPUT</span>
+              <h3>Virtual camera next</h3>
+              <p>The browser path is the first target. A lightweight companion will expose the return stream as Whirl Camera.</p>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <div class="footer-brand">
+        <img src="/static/assets/whirl-mark.svg" alt="" aria-hidden="true" />
+        <span>Whirl</span>
       </div>
-      <p id="error" class="error"></p>
-    </section>
-
-    <section class="videos">
-      <article class="card video-card">
-        <div class="card-title">Original</div>
-        <video id="local" autoplay muted playsinline></video>
-      </article>
-      <article class="card video-card">
-        <div class="card-title">Processed</div>
-        <video id="remote" autoplay playsinline></video>
-      </article>
-    </section>
-
-    <section class="stats card">
-      <div><span>Process</span><strong id="processMs">—</strong></div>
-      <div><span>Average</span><strong id="avgMs">—</strong></div>
-      <div><span>Frames</span><strong id="frames">—</strong></div>
-      <div><span>Dropped</span><strong id="dropped">—</strong></div>
-      <div><span>Engine</span><strong id="activeEngine">—</strong></div>
-    </section>
-
-    <footer>
-      Webcam capture requires HTTPS when Whirl is accessed from another computer. Localhost is exempt.
+      <p>Camera access from another computer requires HTTPS. Localhost is exempt.</p>
+      <span class="footer-version">v0.2</span>
     </footer>
-  </main>
+  </div>
+
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>
