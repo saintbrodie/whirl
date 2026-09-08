@@ -17,6 +17,7 @@ const els = {
   error: document.querySelector('#error'),
   processMs: document.querySelector('#processMs'),
   avgMs: document.querySelector('#avgMs'),
+  perfBreakdown: document.querySelector('#perfBreakdown'),
   frames: document.querySelector('#frames'),
   dropped: document.querySelector('#dropped'),
   processFps: document.querySelector('#processFps'),
@@ -265,6 +266,12 @@ function startStats() {
       els.frames.textContent = stats.frames_processed;
       els.dropped.textContent = stats.frames_dropped;
       els.processFps.textContent = Number(stats.processed_fps || 0).toFixed(1);
+      const perf = [];
+      if (stats.target_mode === 'detect') perf.push(`detect ${Number(stats.detect_ms || 0).toFixed(1)} ms`);
+      if (stats.target_mode === 'track') perf.push(`track ${Number(stats.track_ms || 0).toFixed(1)} ms`);
+      if (Number(stats.swap_ms || 0) > 0) perf.push(`swap ${Number(stats.swap_ms).toFixed(1)} ms`);
+      if (Number(stats.composite_ms || 0) > 0) perf.push(`comp ${Number(stats.composite_ms).toFixed(1)} ms`);
+      els.perfBreakdown.textContent = perf.join(' · ') || 'process time';
       els.activeEngine.textContent = stats.engine;
     } catch (_) {
       // Keep the last good metrics on screen if one poll fails.
@@ -295,6 +302,7 @@ async function stop(deleteSession = true) {
   els.remote.srcObject = null;
   els.outputFps.textContent = '—';
   els.processFps.textContent = '—';
+  els.perfBreakdown.textContent = 'process time';
   setPanelState(els.localState, 'Waiting');
   setPanelState(els.remoteState, 'Waiting');
 
