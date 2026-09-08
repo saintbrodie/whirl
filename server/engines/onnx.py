@@ -42,10 +42,16 @@ class InsightFaceRuntime:
         self.providers = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
         self.det_size = max(160, int(os.getenv("WHIRL_DET_SIZE", "384")))
         self.detect_interval = max(1, int(os.getenv("WHIRL_DETECT_INTERVAL", "15")))
-        self.analyser = FaceAnalysis(name="buffalo_l", providers=self.providers)
+        self.analyser = FaceAnalysis(
+            name="buffalo_l",
+            allowed_modules=["detection", "recognition"],
+            providers=self.providers,
+        )
         self.analyser.prepare(ctx_id=0, det_size=(self.det_size, self.det_size))
+        self.detector = getattr(self.analyser, "det_model", None)
 
     def largest_face(self, image: np.ndarray):
+        """Full analysis path used for the source image, where an embedding is required."""
         faces = self.analyser.get(image)
         if not faces:
             return None
@@ -55,8 +61,34 @@ class InsightFaceRuntime:
             * max(0.0, float(face.bbox[3] - face.bbox[1])),
         )
 
+    def _detect_target_geometry(self, image: np.ndarray) -> TrackedTarget | None:
+        """Run only InsightFace's detector for live target refreshes.
+
+        FaceAnalysis.get() also runs recognition on every detected target. The live swap path
+        only needs five landmarks, so using the detector directly avoids that unnecessary work.
+        """
+        if self.detector is not None:
+            try:
+                bboxes, kpss = self.detector.detect(image, max_num=0, metric="default")
+                if bboxes is not None and len(bboxes) and kpss is not None and len(kpss):
+                    bboxes = np.asarray(bboxes)
+                    widths = np.maximum(0.0, bboxes[:, 2] - bboxes[:, 0])
+                    heights = np.maximum(0.0, bboxes[:, 3] - bboxes[:, 1])
+                    index = int(np.argmax(widths * heights))
+                    kps = np.asarray(kpss[index], dtype=np.float32).reshape(5, 2)
+                    return TrackedTarget(kps=kps)
+            except Exception:
+                # Keep a compatibility fallback for InsightFace builds with a different
+                # detector API; correctness is preferable to dropping the stream.
+                pass
+
+        face = self.largest_face(image)
+        if face is None or getattr(face, "kps", None) is None:
+            return None
+        return TrackedTarget(kps=np.asarray(face.kps, dtype=np.float32).reshape(5, 2))
+
     def target_face(self, image: np.ndarray, state: dict[str, Any]) -> Any | None:
-        """Track the five ArcFace landmarks between periodic full detections."""
+        """Track the five ArcFace landmarks between periodic detector-only refreshes."""
 
         tracker = state.setdefault("target_tracker", {})
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -76,9 +108,9 @@ class InsightFaceRuntime:
         gray: np.ndarray,
         tracker: dict[str, Any],
         state: dict[str, Any],
-    ) -> Any | None:
+    ) -> TrackedTarget | None:
         started = time.perf_counter()
-        face = self.largest_face(image)
+        target = self._detect_target_geometry(image)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         diagnostics = state.setdefault("diagnostics", {})
         diagnostics["target_mode"] = "detect"
@@ -86,16 +118,16 @@ class InsightFaceRuntime:
         diagnostics["track_ms"] = 0.0
         diagnostics["detections"] = int(diagnostics.get("detections", 0)) + 1
 
-        if face is None or getattr(face, "kps", None) is None:
+        if target is None:
             tracker.clear()
             diagnostics["target_mode"] = "lost"
             return None
 
-        kps = np.asarray(face.kps, dtype=np.float32).reshape(5, 2)
+        kps = np.asarray(target.kps, dtype=np.float32).reshape(5, 2)
         tracker["kps"] = kps
         tracker["prev_gray"] = gray
         tracker["frames_since_detect"] = 0
-        return face
+        return target
 
     def _track_target(
         self,
@@ -153,6 +185,7 @@ class InsightFaceRuntime:
         diagnostics = state.setdefault("diagnostics", {})
         diagnostics["target_mode"] = "track"
         diagnostics["track_ms"] = round(elapsed_ms, 2)
+        diagnostics["detect_ms"] = 0.0
         diagnostics["tracks"] = int(diagnostics.get("tracks", 0)) + 1
         return TrackedTarget(kps=tracker["kps"])
 
