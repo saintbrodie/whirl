@@ -30,9 +30,9 @@ let localStream = null;
 let sessionId = null;
 let pollTimer = null;
 let sourcePreviewUrl = null;
-let stopOutputFps = null;
 let config = { iceServers: [] };
 let models = [];
+let inboundVideoSample = null;
 
 function setStatus(text, active = false) {
   els.status.textContent = text;
@@ -151,53 +151,72 @@ function waitForIceGathering(peer) {
   });
 }
 
-function trackOutputFps(video, output) {
-  let stopped = false;
-  let frames = 0;
-  let windowStart = performance.now();
-  let intervalId = null;
+function describeProcess(stats) {
+  const parts = [];
+  if (stats.target_mode === 'detect' && Number(stats.detect_ms) > 0) {
+    parts.push(`detect ${Number(stats.detect_ms).toFixed(1)} ms`);
+  } else if (stats.target_mode === 'track' && Number(stats.track_ms) > 0) {
+    parts.push(`track ${Number(stats.track_ms).toFixed(1)} ms`);
+  } else if (stats.target_mode && stats.target_mode !== '—') {
+    parts.push(stats.target_mode);
+  }
+  if (Number(stats.swap_ms) > 0) parts.push(`swap ${Number(stats.swap_ms).toFixed(1)} ms`);
+  if (Number(stats.composite_ms) > 0) parts.push(`comp ${Number(stats.composite_ms).toFixed(1)} ms`);
+  return parts.join(' · ') || 'process time';
+}
 
-  const publish = now => {
-    const elapsed = now - windowStart;
-    if (elapsed < 1000) return;
-    const fps = elapsed > 0 ? (frames * 1000) / elapsed : 0;
-    output.textContent = fps.toFixed(1);
-    frames = 0;
-    windowStart = now;
-  };
+async function readReturnFps(peer) {
+  if (!peer) return null;
+  const reports = await peer.getStats();
+  let inbound = null;
 
-  if (typeof video.requestVideoFrameCallback === 'function') {
-    const onFrame = now => {
-      if (stopped) return;
-      frames += 1;
-      publish(now);
-      video.requestVideoFrameCallback(onFrame);
+  reports.forEach(report => {
+    const isVideo = report.kind === 'video' || report.mediaType === 'video';
+    if (report.type === 'inbound-rtp' && !report.isRemote && isVideo) inbound = report;
+  });
+
+  if (!inbound) return null;
+
+  if (Number.isFinite(inbound.framesPerSecond) && inbound.framesPerSecond >= 0) {
+    inboundVideoSample = {
+      framesDecoded: Number(inbound.framesDecoded || 0),
+      timestamp: Number(inbound.timestamp || performance.now()),
     };
-    video.requestVideoFrameCallback(onFrame);
-  } else if (typeof video.getVideoPlaybackQuality === 'function') {
-    let previousFrames = video.getVideoPlaybackQuality().totalVideoFrames;
-    intervalId = setInterval(() => {
-      if (stopped) return;
-      const quality = video.getVideoPlaybackQuality();
-      const now = performance.now();
-      frames += Math.max(0, quality.totalVideoFrames - previousFrames);
-      previousFrames = quality.totalVideoFrames;
-      publish(now);
-    }, 250);
-  } else {
-    output.textContent = 'n/a';
+    return Number(inbound.framesPerSecond);
   }
 
-  return () => {
-    stopped = true;
-    if (intervalId) clearInterval(intervalId);
-  };
+  const framesDecoded = Number(inbound.framesDecoded);
+  const timestamp = Number(inbound.timestamp);
+  if (!Number.isFinite(framesDecoded) || !Number.isFinite(timestamp)) return null;
+
+  let fps = null;
+  if (inboundVideoSample) {
+    const frameDelta = framesDecoded - inboundVideoSample.framesDecoded;
+    const timeDeltaMs = timestamp - inboundVideoSample.timestamp;
+    if (frameDelta >= 0 && timeDeltaMs > 0) fps = (frameDelta * 1000) / timeDeltaMs;
+  }
+
+  inboundVideoSample = { framesDecoded, timestamp };
+  return fps;
+}
+
+function markRemoteLive() {
+  if (els.remote.srcObject) setPanelState(els.remoteState, 'Live', true);
+}
+
+function markRemoteWaiting() {
+  if (pc && ['failed', 'closed'].includes(pc.connectionState)) {
+    setPanelState(els.remoteState, 'Offline');
+    return;
+  }
+  setPanelState(els.remoteState, 'Waiting');
 }
 
 async function start() {
   showError('');
   els.start.disabled = true;
   setStatus('Starting');
+  inboundVideoSample = null;
 
   try {
     await ensureSession();
@@ -220,19 +239,18 @@ async function start() {
     }
 
     pc.addEventListener('track', event => {
-      els.remote.srcObject = event.streams[0] || new MediaStream([event.track]);
-      setPanelState(els.remoteState, 'Live', true);
-      if (stopOutputFps) stopOutputFps();
-      els.outputFps.textContent = '—';
-      stopOutputFps = trackOutputFps(els.remote, els.outputFps);
+      const remoteTrack = event.track;
+      els.remote.srcObject = event.streams[0] || new MediaStream([remoteTrack]);
+      remoteTrack.addEventListener('unmute', markRemoteLive);
+      remoteTrack.addEventListener('mute', markRemoteWaiting);
+      remoteTrack.addEventListener('ended', () => setPanelState(els.remoteState, 'Ended'));
+      els.remote.play().catch(() => {});
     });
 
     pc.addEventListener('connectionstatechange', () => {
-      const connected = pc?.connectionState === 'connected';
-      setStatus(pc?.connectionState || 'Idle', connected);
-      if (!connected && pc?.connectionState !== 'connecting') {
-        setPanelState(els.remoteState, 'Waiting');
-      }
+      const state = pc?.connectionState || 'closed';
+      setStatus(state, state === 'connected');
+      if (state === 'failed' || state === 'closed') setPanelState(els.remoteState, 'Offline');
     });
 
     const offer = await pc.createOffer();
@@ -260,19 +278,23 @@ function startStats() {
   pollTimer = setInterval(async () => {
     if (!sessionId) return;
     try {
-      const stats = await jsonFetch(`/api/sessions/${sessionId}/stats`);
+      const [stats, returnFps] = await Promise.all([
+        jsonFetch(`/api/sessions/${sessionId}/stats`),
+        readReturnFps(pc).catch(() => null),
+      ]);
+
       els.processMs.textContent = `${stats.process_ms} ms`;
       els.avgMs.textContent = `${stats.avg_process_ms} ms`;
       els.frames.textContent = stats.frames_processed;
       els.dropped.textContent = stats.frames_dropped;
       els.processFps.textContent = Number(stats.processed_fps || 0).toFixed(1);
-      const perf = [];
-      if (stats.target_mode === 'detect') perf.push(`detect ${Number(stats.detect_ms || 0).toFixed(1)} ms`);
-      if (stats.target_mode === 'track') perf.push(`track ${Number(stats.track_ms || 0).toFixed(1)} ms`);
-      if (Number(stats.swap_ms || 0) > 0) perf.push(`swap ${Number(stats.swap_ms).toFixed(1)} ms`);
-      if (Number(stats.composite_ms || 0) > 0) perf.push(`comp ${Number(stats.composite_ms).toFixed(1)} ms`);
-      els.perfBreakdown.textContent = perf.join(' · ') || 'process time';
+      els.perfBreakdown.textContent = describeProcess(stats);
       els.activeEngine.textContent = stats.engine;
+
+      if (Number.isFinite(returnFps)) {
+        els.outputFps.textContent = returnFps.toFixed(1);
+        if (returnFps > 0) markRemoteLive();
+      }
     } catch (_) {
       // Keep the last good metrics on screen if one poll fails.
     }
@@ -282,11 +304,7 @@ function startStats() {
 async function stop(deleteSession = true) {
   clearInterval(pollTimer);
   pollTimer = null;
-
-  if (stopOutputFps) {
-    stopOutputFps();
-    stopOutputFps = null;
-  }
+  inboundVideoSample = null;
 
   if (pc) {
     pc.close();
@@ -335,6 +353,12 @@ function showSourcePreview() {
   els.sourcePreviewFrame.classList.add('has-image');
   els.sourceName.textContent = file.name;
 }
+
+els.remote.addEventListener('playing', markRemoteLive);
+els.remote.addEventListener('loadeddata', markRemoteLive);
+els.remote.addEventListener('waiting', markRemoteWaiting);
+els.remote.addEventListener('stalled', markRemoteWaiting);
+els.remote.addEventListener('emptied', markRemoteWaiting);
 
 els.start.addEventListener('click', start);
 els.stop.addEventListener('click', () => stop(true));
