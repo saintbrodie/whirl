@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,13 @@ class OnnxModelSpec:
     source_embedding: str
 
 
+@dataclass
+class TrackedTarget:
+    """Minimum target geometry needed by the current swap engines."""
+
+    kps: np.ndarray
+
+
 class InsightFaceRuntime:
     def __init__(self, providers: list[str] | None = None) -> None:
         try:
@@ -31,8 +40,10 @@ class InsightFaceRuntime:
             raise RuntimeError("insightface is required for face detection and recognition") from exc
 
         self.providers = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self.det_size = max(160, int(os.getenv("WHIRL_DET_SIZE", "384")))
+        self.detect_interval = max(1, int(os.getenv("WHIRL_DETECT_INTERVAL", "15")))
         self.analyser = FaceAnalysis(name="buffalo_l", providers=self.providers)
-        self.analyser.prepare(ctx_id=0, det_size=(640, 640))
+        self.analyser.prepare(ctx_id=0, det_size=(self.det_size, self.det_size))
 
     def largest_face(self, image: np.ndarray):
         faces = self.analyser.get(image)
@@ -43,6 +54,107 @@ class InsightFaceRuntime:
             key=lambda face: max(0.0, float(face.bbox[2] - face.bbox[0]))
             * max(0.0, float(face.bbox[3] - face.bbox[1])),
         )
+
+    def target_face(self, image: np.ndarray, state: dict[str, Any]) -> Any | None:
+        """Track the five ArcFace landmarks between periodic full detections."""
+
+        tracker = state.setdefault("target_tracker", {})
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        frames_since_detect = int(tracker.get("frames_since_detect", self.detect_interval))
+
+        if tracker.get("prev_gray") is not None and tracker.get("kps") is not None:
+            if frames_since_detect < self.detect_interval:
+                tracked = self._track_target(gray, tracker, state)
+                if tracked is not None:
+                    return tracked
+
+        return self._detect_target(image, gray, tracker, state)
+
+    def _detect_target(
+        self,
+        image: np.ndarray,
+        gray: np.ndarray,
+        tracker: dict[str, Any],
+        state: dict[str, Any],
+    ) -> Any | None:
+        started = time.perf_counter()
+        face = self.largest_face(image)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        diagnostics = state.setdefault("diagnostics", {})
+        diagnostics["target_mode"] = "detect"
+        diagnostics["detect_ms"] = round(elapsed_ms, 2)
+        diagnostics["track_ms"] = 0.0
+        diagnostics["detections"] = int(diagnostics.get("detections", 0)) + 1
+
+        if face is None or getattr(face, "kps", None) is None:
+            tracker.clear()
+            diagnostics["target_mode"] = "lost"
+            return None
+
+        kps = np.asarray(face.kps, dtype=np.float32).reshape(5, 2)
+        tracker["kps"] = kps
+        tracker["prev_gray"] = gray
+        tracker["frames_since_detect"] = 0
+        return face
+
+    def _track_target(
+        self,
+        gray: np.ndarray,
+        tracker: dict[str, Any],
+        state: dict[str, Any],
+    ) -> TrackedTarget | None:
+        started = time.perf_counter()
+        prev_gray = tracker["prev_gray"]
+        prev_kps = np.asarray(tracker["kps"], dtype=np.float32).reshape(-1, 1, 2)
+        lk_params = {
+            "winSize": (31, 31),
+            "maxLevel": 3,
+            "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.01),
+        }
+
+        next_kps, status, _ = cv2.calcOpticalFlowPyrLK(
+            prev_gray, gray, prev_kps, None, **lk_params
+        )
+        if next_kps is None or status is None:
+            return None
+
+        back_kps, back_status, _ = cv2.calcOpticalFlowPyrLK(
+            gray, prev_gray, next_kps, None, **lk_params
+        )
+        if back_kps is None or back_status is None:
+            return None
+
+        forward_ok = status.reshape(-1).astype(bool)
+        backward_ok = back_status.reshape(-1).astype(bool)
+        fb_error = np.linalg.norm(
+            back_kps.reshape(-1, 2) - prev_kps.reshape(-1, 2), axis=1
+        )
+        tracked = next_kps.reshape(-1, 2)
+        height, width = gray.shape[:2]
+        in_bounds = (
+            (tracked[:, 0] >= 0)
+            & (tracked[:, 0] < width)
+            & (tracked[:, 1] >= 0)
+            & (tracked[:, 1] < height)
+        )
+        eye_span = float(np.linalg.norm(tracked[0] - tracked[1]))
+        valid = (
+            bool(np.all(forward_ok & backward_ok & in_bounds & (fb_error < 3.0)))
+            and 8.0 <= eye_span <= max(width, height) * 0.7
+        )
+        if not valid:
+            return None
+
+        tracker["kps"] = tracked.astype(np.float32)
+        tracker["prev_gray"] = gray
+        tracker["frames_since_detect"] = int(tracker.get("frames_since_detect", 0)) + 1
+
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        diagnostics = state.setdefault("diagnostics", {})
+        diagnostics["target_mode"] = "track"
+        diagnostics["track_ms"] = round(elapsed_ms, 2)
+        diagnostics["tracks"] = int(diagnostics.get("tracks", 0)) + 1
+        return TrackedTarget(kps=tracker["kps"])
 
 
 class INSwapperEngine(FaceSwapEngine):
@@ -73,13 +185,25 @@ class INSwapperEngine(FaceSwapEngine):
             raise ValueError("No face detected in source image")
         return face
 
-    def process(self, frame: np.ndarray, source: Any | None) -> np.ndarray:
+    def process(
+        self,
+        frame: np.ndarray,
+        source: Any | None,
+        state: dict[str, Any] | None = None,
+    ) -> np.ndarray:
         if source is None:
             return frame
-        target = self.runtime.largest_face(frame)
+        state = state if state is not None else {}
+        target = self.runtime.target_face(frame, state)
         if target is None:
             return frame
-        return self.swapper.get(frame, target, source, paste_back=True)
+
+        started = time.perf_counter()
+        result = self.swapper.get(frame, target, source, paste_back=True)
+        state.setdefault("diagnostics", {})["swap_ms"] = round(
+            (time.perf_counter() - started) * 1000.0, 2
+        )
+        return result
 
 
 class TwoInputOnnxEngine(FaceSwapEngine):
@@ -121,10 +245,16 @@ class TwoInputOnnxEngine(FaceSwapEngine):
             embedding = face.embedding
         return np.asarray(embedding, dtype=np.float32).reshape(1, -1)
 
-    def process(self, frame: np.ndarray, source: np.ndarray | None) -> np.ndarray:
+    def process(
+        self,
+        frame: np.ndarray,
+        source: np.ndarray | None,
+        state: dict[str, Any] | None = None,
+    ) -> np.ndarray:
         if source is None:
             return frame
-        target = self.runtime.largest_face(frame)
+        state = state if state is not None else {}
+        target = self.runtime.target_face(frame, state)
         if target is None:
             return frame
 
@@ -134,9 +264,6 @@ class TwoInputOnnxEngine(FaceSwapEngine):
         target_tensor = crop[:, :, ::-1].astype(np.float32) / 255.0
         target_tensor = (target_tensor - self.spec.mean) / self.spec.std
         target_tensor = np.expand_dims(target_tensor.transpose(2, 0, 1), axis=0)
-
-        target_embedding = np.asarray(target.embedding, dtype=np.float32)
-        target_embedding /= max(np.linalg.norm(target_embedding), 1e-8)
         source_embedding = source.astype(np.float32)
 
         # FaceFusion's default weight (0.5) resolves to no source/target blending.
@@ -155,18 +282,28 @@ class TwoInputOnnxEngine(FaceSwapEngine):
                 ordered[1].name: target_tensor,
             }
 
+        infer_started = time.perf_counter()
         prediction = self.session.run(self.output_names, inputs)[0][0]
+        diagnostics = state.setdefault("diagnostics", {})
+        diagnostics["swap_ms"] = round(
+            (time.perf_counter() - infer_started) * 1000.0, 2
+        )
+
         fake = prediction.transpose(1, 2, 0)
         if self.spec.family in {"hyperswap"}:
             fake = fake * self.spec.std + self.spec.mean
         fake = np.clip(fake, 0.0, 1.0)
         fake = (fake[:, :, ::-1] * 255.0).astype(np.uint8)
-        return self._paste_back(frame, crop, fake, matrix)
+
+        composite_started = time.perf_counter()
+        result = self._paste_back(frame, fake, matrix)
+        diagnostics["composite_ms"] = round(
+            (time.perf_counter() - composite_started) * 1000.0, 2
+        )
+        return result
 
     @staticmethod
-    def _paste_back(
-        frame: np.ndarray, original_crop: np.ndarray, fake: np.ndarray, matrix: np.ndarray
-    ) -> np.ndarray:
+    def _paste_back(frame: np.ndarray, fake: np.ndarray, matrix: np.ndarray) -> np.ndarray:
         inverse = cv2.invertAffineTransform(matrix)
         height, width = frame.shape[:2]
         warped = cv2.warpAffine(fake, inverse, (width, height), borderValue=0.0)

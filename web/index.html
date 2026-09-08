@@ -137,14 +137,14 @@
             <small>process time</small>
           </div>
           <div class="metric">
-            <span>FRAMES</span>
-            <strong id="frames">—</strong>
-            <small>processed</small>
+            <span>FPS</span>
+            <strong id="outputFps">—</strong>
+            <small>return · <span id="processFps">—</span> server</small>
           </div>
           <div class="metric">
             <span>DROPPED</span>
             <strong id="dropped">—</strong>
-            <small>stale frames</small>
+            <small><span id="frames">—</span> processed</small>
           </div>
           <div class="metric metric-engine">
             <span>ENGINE</span>
@@ -165,9 +165,9 @@
           <article class="info-block">
             <span class="info-number">B</span>
             <div>
-              <span class="utility-label">OUTPUT</span>
-              <h3>Virtual camera next</h3>
-              <p>The browser path is the first target. A lightweight companion will expose the return stream as Whirl Camera.</p>
+              <span class="utility-label">PERFORMANCE</span>
+              <h3>Track between detections</h3>
+              <p>Whirl follows face landmarks between periodic detector refreshes so the GPU spends more time swapping and less time re-finding the same face.</p>
             </div>
           </article>
         </div>

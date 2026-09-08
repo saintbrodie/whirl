@@ -25,7 +25,12 @@ class FaceSwapEngine(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def process(self, frame: np.ndarray, source: Any | None) -> np.ndarray:
+    def process(
+        self,
+        frame: np.ndarray,
+        source: Any | None,
+        state: dict[str, Any] | None = None,
+    ) -> np.ndarray:
         raise NotImplementedError
 
 
@@ -35,5 +40,10 @@ class PassthroughEngine(FaceSwapEngine):
     def prepare_source(self, image: np.ndarray) -> None:
         return None
 
-    def process(self, frame: np.ndarray, source: Any | None) -> np.ndarray:
+    def process(
+        self,
+        frame: np.ndarray,
+        source: Any | None,
+        state: dict[str, Any] | None = None,
+    ) -> np.ndarray:
         return frame
