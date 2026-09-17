@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .engines.registry import EngineRegistry
-from .rtc import LatestFrameTransformTrack
+from .rtc import AudioPassthroughTrack, LatestFrameTransformTrack
 from .session import SessionStore
 from .settings import settings
 
@@ -21,7 +21,7 @@ WEB_DIR = ROOT / "web"
 
 registry = EngineRegistry(settings.models_dir)
 sessions = SessionStore(registry)
-app = FastAPI(title="Whirl", version="0.2.0")
+app = FastAPI(title="Whirl", version="0.3.0")
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
@@ -111,6 +111,8 @@ async def offer(session_id: str, request: Request):
     def on_track(track):
         if track.kind == "video":
             pc.addTrack(LatestFrameTransformTrack(track, session))
+        elif track.kind == "audio":
+            pc.addTrack(AudioPassthroughTrack(track))
 
     @pc.on("connectionstatechange")
     async def on_connectionstatechange():

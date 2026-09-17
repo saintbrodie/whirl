@@ -79,3 +79,23 @@ class LatestFrameTransformTrack(MediaStreamTrack):
         except Exception:
             pass
         super().stop()
+
+
+class AudioPassthroughTrack(MediaStreamTrack):
+    """Return microphone audio unchanged to validate Whirl's audio WebRTC path."""
+
+    kind = "audio"
+
+    def __init__(self, source: MediaStreamTrack) -> None:
+        super().__init__()
+        self.source = source
+
+    async def recv(self):
+        return await self.source.recv()
+
+    def stop(self) -> None:
+        try:
+            self.source.stop()
+        except Exception:
+            pass
+        super().stop()

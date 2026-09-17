@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#864aa5" />
   <title>Whirl — Live Studio</title>
   <link rel="icon" href="/static/assets/whirl-mark.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.2.2" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.3.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -16,7 +16,7 @@
       </div>
 
       <div class="masthead-title">
-        <span class="utility-label">REMOTE REALTIME FACE SYSTEM</span>
+        <span class="utility-label">REMOTE REALTIME IDENTITY SYSTEM</span>
         <strong>Live Studio</strong>
       </div>
 
@@ -76,6 +76,24 @@
           <div id="engineMeta" class="engine-meta" aria-live="polite"></div>
         </section>
 
+        <section class="rail-section">
+          <div class="section-heading">
+            <span class="section-number">04</span>
+            <h2>Voice</h2>
+          </div>
+
+          <label class="field-label" for="audioMode">Microphone path</label>
+          <div class="select-wrap">
+            <select id="audioMode">
+              <option value="off" selected>Off</option>
+              <option value="passthrough">Passthrough test</option>
+            </select>
+          </div>
+          <div id="audioMeta" class="engine-meta" aria-live="polite"></div>
+          <p class="field-note">Use headphones for passthrough testing to avoid speaker feedback.</p>
+          <audio id="remoteAudio" class="visually-hidden" autoplay></audio>
+        </section>
+
         <section class="rail-actions">
           <button id="start" class="button button-primary" type="button">
             <span>Start session</span>
@@ -119,7 +137,7 @@
               <span id="remoteState" class="panel-state">Waiting</span>
             </header>
             <div class="video-stage">
-              <video id="remote" autoplay playsinline></video>
+              <video id="remote" autoplay muted playsinline></video>
               <span class="video-corner-label">GPU RETURN</span>
             </div>
           </article>
@@ -165,9 +183,9 @@
           <article class="info-block">
             <span class="info-number">B</span>
             <div>
-              <span class="utility-label">PERFORMANCE</span>
-              <h3>Track between detections</h3>
-              <p>Whirl follows face landmarks between periodic detector refreshes so the GPU spends more time swapping and less time re-finding the same face.</p>
+              <span class="utility-label">VOICE</span>
+              <h3>Audio transport baseline</h3>
+              <p>Optional microphone passthrough establishes the round-trip audio path before a realtime voice-conversion engine is added.</p>
             </div>
           </article>
         </div>
@@ -179,11 +197,11 @@
         <img src="/static/assets/whirl-mark.svg" alt="" aria-hidden="true" />
         <span>Whirl</span>
       </div>
-      <p>Camera access from another computer requires HTTPS. Localhost is exempt.</p>
-      <span class="footer-version">v0.2.2</span>
+      <p>Camera and microphone access from another computer require HTTPS. Localhost is exempt.</p>
+      <span class="footer-version">v0.3.0</span>
     </footer>
   </div>
 
-  <script type="module" src="/static/app.js?v=0.2.2"></script>
+  <script type="module" src="/static/app.js?v=0.3.0"></script>
 </body>
 </html>

@@ -6,6 +6,9 @@ const els = {
   sourceName: document.querySelector('#sourceName'),
   sourcePreview: document.querySelector('#sourcePreview'),
   sourcePreviewFrame: document.querySelector('#sourcePreviewFrame'),
+  audioMode: document.querySelector('#audioMode'),
+  audioMeta: document.querySelector('#audioMeta'),
+  remoteAudio: document.querySelector('#remoteAudio'),
   start: document.querySelector('#start'),
   stop: document.querySelector('#stop'),
   local: document.querySelector('#local'),
@@ -43,6 +46,18 @@ function setStatus(text, active = false) {
 function setPanelState(element, text, live = false) {
   element.textContent = text;
   element.classList.toggle('live', live);
+}
+
+function setAudioState(text) {
+  els.audioMeta.replaceChildren();
+  const status = document.createElement('div');
+  const label = document.createElement('strong');
+  label.textContent = 'Status: ';
+  status.append(label, document.createTextNode(text));
+
+  const details = document.createElement('div');
+  details.textContent = 'WebRTC microphone round trip · MeanVC2 next';
+  els.audioMeta.append(status, details);
 }
 
 function showError(error) {
@@ -212,9 +227,21 @@ function markRemoteWaiting() {
   setPanelState(els.remoteState, 'Waiting');
 }
 
+function audioConstraints() {
+  if (els.audioMode.value !== 'passthrough') return false;
+  return {
+    channelCount: { ideal: 1 },
+    sampleRate: { ideal: 48000 },
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  };
+}
+
 async function start() {
   showError('');
   els.start.disabled = true;
+  els.audioMode.disabled = true;
   setStatus('Starting');
   inboundVideoSample = null;
 
@@ -229,28 +256,49 @@ async function start() {
     };
     if (els.camera.value) video.deviceId = { exact: els.camera.value };
 
-    localStream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    localStream = await navigator.mediaDevices.getUserMedia({
+      video,
+      audio: audioConstraints(),
+    });
     els.local.srcObject = localStream;
     setPanelState(els.localState, 'Live', true);
+    if (els.audioMode.value === 'passthrough') setAudioState('Connecting');
 
     pc = new RTCPeerConnection({ iceServers: config.iceServers || [] });
-    for (const track of localStream.getVideoTracks()) {
+    for (const track of localStream.getTracks()) {
       pc.addTrack(track, localStream);
     }
 
     pc.addEventListener('track', event => {
       const remoteTrack = event.track;
-      els.remote.srcObject = event.streams[0] || new MediaStream([remoteTrack]);
-      remoteTrack.addEventListener('unmute', markRemoteLive);
-      remoteTrack.addEventListener('mute', markRemoteWaiting);
-      remoteTrack.addEventListener('ended', () => setPanelState(els.remoteState, 'Ended'));
-      els.remote.play().catch(() => {});
+
+      if (remoteTrack.kind === 'video') {
+        els.remote.srcObject = new MediaStream([remoteTrack]);
+        remoteTrack.addEventListener('unmute', markRemoteLive);
+        remoteTrack.addEventListener('mute', markRemoteWaiting);
+        remoteTrack.addEventListener('ended', () => setPanelState(els.remoteState, 'Ended'));
+        els.remote.play().catch(() => {});
+        return;
+      }
+
+      if (remoteTrack.kind === 'audio') {
+        els.remoteAudio.srcObject = new MediaStream([remoteTrack]);
+        remoteTrack.addEventListener('unmute', () => setAudioState('Live'));
+        remoteTrack.addEventListener('mute', () => setAudioState('Waiting'));
+        remoteTrack.addEventListener('ended', () => setAudioState('Ended'));
+        els.remoteAudio.play()
+          .then(() => setAudioState('Live'))
+          .catch(() => setAudioState('Playback blocked — click the page to allow audio'));
+      }
     });
 
     pc.addEventListener('connectionstatechange', () => {
       const state = pc?.connectionState || 'closed';
       setStatus(state, state === 'connected');
-      if (state === 'failed' || state === 'closed') setPanelState(els.remoteState, 'Offline');
+      if (state === 'failed' || state === 'closed') {
+        setPanelState(els.remoteState, 'Offline');
+        if (els.audioMode.value === 'passthrough') setAudioState('Offline');
+      }
     });
 
     const offer = await pc.createOffer();
@@ -318,11 +366,13 @@ async function stop(deleteSession = true) {
 
   els.local.srcObject = null;
   els.remote.srcObject = null;
+  els.remoteAudio.srcObject = null;
   els.outputFps.textContent = '—';
   els.processFps.textContent = '—';
   els.perfBreakdown.textContent = 'process time';
   setPanelState(els.localState, 'Waiting');
   setPanelState(els.remoteState, 'Waiting');
+  setAudioState(els.audioMode.value === 'passthrough' ? 'Ready' : 'Off');
 
   if (deleteSession && sessionId) {
     try {
@@ -336,6 +386,7 @@ async function stop(deleteSession = true) {
   setStatus('Idle');
   els.start.disabled = false;
   els.stop.disabled = true;
+  els.audioMode.disabled = false;
 }
 
 function showSourcePreview() {
@@ -371,6 +422,9 @@ els.engine.addEventListener('change', async () => {
     showError(error.message || error);
   }
 });
+els.audioMode.addEventListener('change', () => {
+  setAudioState(els.audioMode.value === 'passthrough' ? 'Ready' : 'Off');
+});
 els.source.addEventListener('change', async () => {
   showSourcePreview();
   if (!sessionId || !els.source.files?.[0]) return;
@@ -392,6 +446,7 @@ window.addEventListener('beforeunload', () => {
     }
     await loadConfig();
     await enumerateCameras();
+    setAudioState('Off');
   } catch (error) {
     showError(error.message || error);
   }
