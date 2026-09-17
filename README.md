@@ -3,62 +3,64 @@
 </p>
 
 <p align="center">
-  <strong>Remote realtime face swapping over WebRTC.</strong><br />
-  Capture locally. Process on the GPU. Return the newest frame with as little latency as possible.
+  <strong>Remote realtime identity processing over WebRTC.</strong><br />
+  Capture locally. Process remotely. Return the newest media with as little latency as possible.
 </p>
 
 ---
 
 ## What is Whirl?
 
-Whirl is a browser-first remote face-swap webcam stack. The client machine captures its own camera, sends the video to a remote GPU server over WebRTC, processes the stream with a selectable face-swap engine, and sends the transformed video back over the same peer connection.
+Whirl is a browser-first remote realtime media stack. Today it can capture a webcam on a lightweight client, send the video to a remote GPU, run a selectable face-swap engine, and return the processed stream over the same WebRTC connection.
 
-The goal is simple: let a lightweight laptop use a powerful GPU somewhere else without turning the experience into remote desktop or a high-latency video job.
+Whirl now also has an optional **microphone passthrough** path. The passthrough does not change the voice yet; it exists to validate browser microphone capture, WebRTC audio transport, remote return audio, and playback before adding realtime voice conversion.
 
 ```text
-Remote browser                       GPU host
+Client browser                                  GPU host
 
-Camera
-  │
-  ▼
-getUserMedia()
-  │
-  ├──────────── WebRTC ─────────────► latest-frame queue
-  │                                      │
-  │                                      ▼
-  │                             detect / track face
-  │                                      │
-  │                                      ▼
-  │                                 swap engine
-  │                                      │
-  │                                      ▼
-  ◄──────────── WebRTC ───────────── processed frame
-  │
-  ▼
-Browser preview
-  │
-  └──► future Whirl Camera companion → virtual webcam
+Camera ──► getUserMedia() ── WebRTC ─────────► latest-frame video queue
+                                                   │
+                                                   ▼
+                                           detect / track face
+                                                   │
+                                                   ▼
+                                              swap engine
+                                                   │
+Camera ◄──────── processed WebRTC video ◄─────────┘
+
+Microphone ─► getUserMedia() ─ WebRTC ─────────► audio passthrough
+                                                   │
+Speakers / headphones ◄── returned audio ◄────────┘
 ```
 
-## Why Whirl is different
+The next audio milestone is a pluggable realtime voice-conversion engine, with **MeanVC2** planned as the first backend to evaluate.
 
-Most webcam modes in face-swap applications assume the camera is physically attached to the GPU machine. Whirl moves camera ownership to the client instead: the browser uses `getUserMedia()` on the machine actually being used by the person on camera.
+## Design goals
 
-Whirl is also designed around **latency instead of throughput**. The server never intentionally builds a long processing backlog. Incoming video is drained into a capacity-1 queue; when inference falls behind, stale frames are discarded and the newest frame wins. Temporary FPS loss is preferable to showing video from several seconds ago.
+Whirl is built around **latency rather than throughput**.
 
-For live video, Whirl also avoids full face analysis on every processed frame. A full InsightFace detection establishes the five ArcFace landmarks, then OpenCV pyramidal optical flow tracks those landmarks between periodic detector refreshes. Tracking state belongs to the individual Whirl session rather than the shared model instance.
+- stale video frames are dropped instead of queued
+- only the newest pending video frame is processed
+- target landmarks are tracked between full detector refreshes
+- model sessions are reused instead of reloaded per frame
+- browser capture belongs to the client machine, not the GPU host
+- face and voice backends remain replaceable behind stable transport/session layers
+- performance is measured in the UI instead of guessed
+
+The intended end state is a lightweight companion that exposes both **Whirl Camera** and **Whirl Microphone** as local virtual devices.
 
 ## Current UI
 
-The web client is a functional control surface rather than a separate demo. It includes:
+The browser control surface currently includes:
 
 - local camera selection
 - source-face upload with preview
 - face-swap engine selection
-- local and processed video views
+- local and processed video previews
+- optional microphone WebRTC passthrough
 - connection state
 - current and average processing time
-- returned/rendered FPS
+- returned video FPS
 - rolling server processing FPS
 - detector/tracker + swap timing breakdown
 - processed-frame count
@@ -66,62 +68,135 @@ The web client is a functional control surface rather than a separate demo. It i
 
 The interface uses Whirl's own visual language: the provided spiral/wordmark, `#864aa5` purple, warm off-white surfaces, serif typography, flat controls, and restrained one-pixel borders.
 
-## Engines
-
-The media transport and session layer are independent of the face-swap implementation. The current registry includes:
+## Face engines
 
 | Engine | Model size | Notes |
 | --- | ---: | --- |
-| `passthrough` | — | WebRTC and latency testing without inference |
+| `passthrough` | — | WebRTC transport testing without inference |
 | `inswapper_128` | 128×128 | InsightFace INSwapper |
 | `hyperswap_1a_256` | 256×256 | HyperSwap 1a |
 | `hyperswap_1b_256` | 256×256 | HyperSwap 1b |
 | `hyperswap_1c_256` | 256×256 | HyperSwap 1c |
 | `alphaface_256` | 256×256 | AlphaFace |
 
-Model files are **not** stored in the repository. Place the corresponding ONNX files in `models/`; the Whirl UI reports missing models as unavailable instead of failing startup.
+Model files are **not** stored in the repository. Put the corresponding ONNX files in `models/`:
 
-Model licenses differ. The current metadata marks HyperSwap as ResearchRAIL and AlphaFace / INSwapper as non-commercial. Verify the upstream license for any model before distributing or commercializing a deployment.
+```text
+whirl/
+├─ models/
+│  ├─ inswapper_128.onnx
+│  ├─ hyperswap_1a_256.onnx
+│  ├─ hyperswap_1b_256.onnx
+│  ├─ hyperswap_1c_256.onnx
+│  └─ alphaface_256.onnx
+├─ server/
+└─ web/
+```
+
+Missing models appear unavailable in the UI instead of crashing startup.
+
+Model licenses differ. The current metadata marks HyperSwap as ResearchRAIL and AlphaFace / INSwapper as non-commercial. Verify the upstream license for a model before distributing or commercializing a deployment.
 
 ## Quick start
 
-Whirl currently targets Python 3.10+ and a GPU host with a working NVIDIA/CUDA environment.
+Whirl currently targets Python 3.10+; **Python 3.11 is preferred** on the GPU host.
+
+### Windows
+
+Clone the branch, then use the included scripts:
+
+```powershell
+git clone https://github.com/saintbrodie/whirl.git
+cd whirl
+git checkout rewrite/webrtc-architecture
+
+.\install.bat
+.\start.bat
+```
+
+`install.bat` creates `.venv`, upgrades pip/setuptools/wheel, and installs `server/requirements.txt`. It prefers Python 3.11, then 3.10, then falls back to the available `python` command.
+
+`start.bat` runs Whirl using the venv Python. If `.venv` is missing, it automatically runs the installer first.
+
+PowerShell equivalents are also included:
+
+```powershell
+.\install.ps1
+.\start.ps1
+```
+
+To rebuild the environment from scratch:
+
+```powershell
+.\install.ps1 -Force
+```
+
+### macOS / Linux
 
 ```bash
 git clone https://github.com/saintbrodie/whirl.git
 cd whirl
 git checkout rewrite/webrtc-architecture
 
+./install.sh
+./start.sh
+```
+
+### Manual setup
+
+The scripts are only convenience wrappers; manual setup still works:
+
+```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r server/requirements.txt
-
 python -m server.main
 ```
 
-For a same-machine development test, open:
+Whirl serves on:
 
 ```text
 http://localhost:8080
 ```
 
-Start with the **Passthrough** engine. That verifies camera capture, signaling, WebRTC transport, and the return video path before introducing GPU inference.
+## Recommended testing order
 
-## Remote-browser testing
+Start simple and add one variable at a time:
 
-Browsers require a secure context for camera access. `localhost` is the development exception; when Whirl is opened from another computer, serve it over HTTPS or place it behind an HTTPS reverse proxy.
+1. **Video / Passthrough** — verify browser camera → GPU host → browser return.
+2. **Video / INSwapper** — verify source upload and GPU face replacement.
+3. **Video performance** — note return FPS, server FPS, average process time, detector spikes, and dropped frames.
+4. **Voice / Passthrough test** — use headphones, select `Passthrough test`, start a new session, and verify your microphone comes back over WebRTC.
+5. **HyperSwap / AlphaFace** — benchmark additional face engines once the baseline is stable.
+6. **MeanVC2** — planned first realtime voice-conversion backend after the audio transport baseline is validated.
 
-For quick LAN development without configuring HTTPS, tunnel the Whirl web/API port over SSH from the client machine:
+The microphone passthrough deliberately disables browser echo cancellation, noise suppression, and automatic gain control so later voice-conversion tests receive a less-processed microphone signal. **Use headphones** during passthrough testing to avoid an acoustic feedback loop.
+
+## Remote-browser testing without HTTPS
+
+Browsers require a secure context for camera and microphone access. `localhost` is the development exception.
+
+For quick LAN testing from another computer, tunnel Whirl's web/API port over SSH from the client:
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 USER@GPU_HOST
 ```
 
-Then open `http://localhost:8080` on the client. The browser sees a localhost origin and can capture that client's webcam, while the Whirl server continues running on the GPU machine.
+Then open:
 
-The SSH tunnel carries the page/API/signaling traffic; WebRTC still establishes its media path normally.
+```text
+http://localhost:8080
+```
 
-For simple LAN testing, direct ICE connectivity may be enough. For real internet deployment, configure TURN as well.
+The browser sees a localhost origin and captures the **client computer's** camera and microphone, while the Whirl server is actually running on the GPU machine.
+
+The SSH tunnel carries the page/API/signaling traffic. WebRTC establishes the media connection separately.
+
+For internet deployment, add HTTPS and TURN rather than relying on the development tunnel.
+
+## Configuration
+
+Whirl uses environment variables for deployment and engineering tuning:
 
 ```bash
 WHIRL_HOST=0.0.0.0
@@ -139,21 +214,19 @@ WHIRL_TURN_USERNAME=whirl
 WHIRL_TURN_CREDENTIAL=change-me
 ```
 
-`WHIRL_DET_SIZE` controls the square detector input size. `WHIRL_DETECT_INTERVAL` controls how many successfully tracked processed frames can pass before a full detector refresh. These are engineering tuning controls rather than normal UI settings.
-
-A service such as coturn can provide TURN relay for clients that cannot establish a direct WebRTC path.
+`WHIRL_DET_SIZE` controls the square detector input size. `WHIRL_DETECT_INTERVAL` controls how many successfully tracked processed frames can pass before a full detector refresh. These are engineering controls, not normal user-facing knobs.
 
 ## Architecture
 
 ```text
 server/
   engines/
-    base.py       common engine interface
+    base.py       common face-engine interface
     onnx.py       detection/tracking + INSwapper + two-input ONNX adapters
-    registry.py   available engine metadata and lazy loading
+    registry.py   model metadata and lazy loading
 
   main.py         FastAPI, signaling, API, static web serving
-  rtc.py          capacity-1 latest-frame WebRTC transform
+  rtc.py          latest-frame video transform + audio passthrough track
   session.py      per-user engine/source/tracking state and metrics
   settings.py     host, model path, STUN and TURN configuration
 
@@ -162,25 +235,59 @@ web/
     whirl-logo.svg
     whirl-mark.svg
   index.html      Whirl control surface
-  app.js          browser camera, WebRTC, FPS, source and engine controls
+  app.js          browser capture, WebRTC, FPS, source/engine/audio controls
   styles.css      Whirl visual system
 
 models/           local model files; gitignored
+
+install.bat       Windows one-command venv/dependency installer
+start.bat         Windows launcher
+install.ps1       PowerShell installer implementation
+start.ps1         PowerShell launcher implementation
+install.sh        macOS/Linux installer
+start.sh          macOS/Linux launcher
 ```
 
-### Session flow
+### Video path
 
-1. The browser creates a Whirl session.
-2. The user chooses a camera, source face, and engine.
-3. `getUserMedia()` captures the client camera at up to 720p30.
-4. The browser offers that video track over WebRTC.
-5. The GPU server continuously drains the incoming track.
-6. Only the newest pending frame is retained for processing.
-7. The first usable frame gets a full target-face detection.
-8. The five target landmarks are tracked with optical flow between detector refreshes.
-9. Inference runs away from the asyncio event loop.
-10. The processed `VideoFrame` is returned through the same peer connection.
-11. The browser renders the remote track and reports returned FPS alongside server metrics.
+1. Browser creates a Whirl session.
+2. Browser captures the client camera at up to 720p30.
+3. Camera track is offered over WebRTC.
+4. GPU server continuously drains the incoming video track.
+5. Only the newest pending frame is retained for processing.
+6. Initial/periodic frames get a full target-face detector refresh.
+7. Five target landmarks are tracked with optical flow between refreshes.
+8. Face inference runs away from the asyncio event loop.
+9. Processed `VideoFrame` returns over the same peer connection.
+10. Browser renders the remote track and reports return FPS alongside server metrics.
+
+### Audio path — transport baseline
+
+When `Voice → Passthrough test` is enabled before starting a session:
+
+1. Browser captures mono microphone audio with a 48 kHz preference.
+2. Browser sends the audio track alongside video over WebRTC.
+3. Server returns the decoded audio frames unchanged.
+4. Browser plays the returned audio through the client's normal output device.
+
+This deliberately proves the transport before introducing a model, chunk buffering, reference audio, or A/V synchronization.
+
+The planned voice layer will keep transport separate from the model backend:
+
+```text
+WebRTC audio track
+       │
+       ▼
+VoiceEngine
+  ├─ passthrough
+  ├─ MeanVC2      planned first
+  ├─ Conan        benchmark candidate
+  ├─ X-VC         benchmark candidate
+  └─ future engines
+       │
+       ▼
+returned WebRTC audio
+```
 
 ## Performance philosophy
 
@@ -188,54 +295,64 @@ Whirl should feel like a webcam, not a render queue.
 
 That means the project prioritizes:
 
-- **freshness over frame completeness** — drop old frames rather than accumulate latency
-- **tracking between detections** — avoid re-running full face analysis when the target is already known
+- **freshness over frame completeness**
+- **tracking between detections**
 - **small face crops over whole-frame inference** where the model permits it
-- **reusable model sessions** instead of loading per frame
-- **pluggable engines** so quality/speed tradeoffs can be benchmarked without touching transport
-- **measured latency and FPS** rather than relying on either number alone
+- **reusable model sessions**
+- **pluggable face and voice engines**
+- **measured latency and FPS**
+- **separate video and audio workers** once voice conversion is introduced
 
-The live UI now reports returned FPS, rolling server processing FPS, detector/tracker timing, swap timing, processing time, and stale-frame drops. WebRTC RTT, jitter, packet loss, and more complete end-to-end timing are planned next.
+For voice, the equivalent rule will be to keep inference time safely below the audio block duration and to measure actual microphone-to-return latency rather than only model inference time.
 
 ## Roadmap
 
-- [x] Validate browser → GPU → browser between two physical machines
-- [x] Validate INSwapper on the target NVIDIA host
-- [x] Add face tracking and periodic detector refresh instead of full analysis on every processed frame
-- [x] Add returned FPS + rolling server processing FPS telemetry
-- [ ] Validate HyperSwap and AlphaFace on the target NVIDIA host
-- [ ] Benchmark engines and create sensible Fast / Balanced / Quality presets
+- [x] Browser → GPU → browser video between two physical machines
+- [x] INSwapper on the target NVIDIA host
+- [x] Latest-frame dropping
+- [x] Target tracking between periodic detector refreshes
+- [x] Returned FPS + rolling server processing FPS telemetry
+- [x] One-command `.venv` install/start scripts for Windows and macOS/Linux
+- [x] Optional WebRTC microphone passthrough transport
+- [ ] Validate microphone passthrough on the Mac → Windows GPU path
 - [ ] Add WebRTC RTT, jitter, packet-loss, encode/decode, and end-to-end latency telemetry
-- [ ] Add a production HTTPS + coturn deployment example
-- [ ] Build the **Whirl Camera** companion client for local virtual-webcam output
-- [ ] Add GPU worker/session scheduling without changing the client protocol
+- [ ] Validate HyperSwap and AlphaFace on the target NVIDIA host
+- [ ] Benchmark face engines and create sensible Fast / Balanced / Quality presets
+- [ ] Add `VoiceEngine` registry + reference-audio API
+- [ ] Integrate and benchmark **MeanVC2** realtime voice conversion
+- [ ] Benchmark Conan / X-VC / other newer realtime VC engines against MeanVC2
+- [ ] Measure and automatically compensate A/V offset when voice conversion adds delay
+- [ ] Build the **Whirl Camera + Whirl Microphone** local companion
+- [ ] Add production HTTPS + coturn example
+- [ ] Add multi-GPU worker/session scheduling without changing the client protocol
 
-## Virtual camera direction
+## Virtual device direction
 
-The browser can display the returned WebRTC stream, but a webpage cannot register that stream as a native OS camera device. The intended second client is a small Whirl companion application:
+A webpage can display returned media, but it cannot register native OS camera or microphone devices. The intended companion layer is:
 
 ```text
-Physical camera
-      │
-      ▼
-Whirl client / browser
-      │ WebRTC
-      ▼
-Remote GPU
-      │ WebRTC
-      ▼
-Whirl Camera companion
-      │
-      ▼
-Virtual webcam
-      │
-      ├── Zoom
-      ├── Teams
-      ├── Discord
-      └── OBS
+Physical camera + microphone
+          │
+          ▼
+      Whirl client
+          │ WebRTC
+          ▼
+       Remote GPU
+      ┌───────────┐
+      │ face      │
+      │ voice     │
+      └───────────┘
+          │ WebRTC
+          ▼
+    Whirl companion
+      │         │
+      ▼         ▼
+Whirl Camera  Whirl Microphone
+      │         │
+      └────┬────┘
+           ▼
+ Zoom / Teams / Discord / OBS / Meet
 ```
-
-That layer stays separate from the server so Whirl remains useful as a browser-only remote processing system as well.
 
 ---
 
@@ -244,5 +361,5 @@ That layer stays separate from the server so Whirl remains useful as a browser-o
 </p>
 
 <p align="center">
-  <sub>Use face replacement responsibly and with the permission of people whose likenesses are involved.</sub>
+  <sub>Use face and voice transformation responsibly and with appropriate permission.</sub>
 </p>
