@@ -5,7 +5,6 @@ network calls, posting preview frames and status changes into thread-safe queues
 """
 import asyncio
 from collections import deque
-from concurrent.futures import TimeoutError as FutureTimeout
 import logging
 import os
 import queue
@@ -22,7 +21,7 @@ import pyvirtualcam
 import requests
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from av import VideoFrame
-from tkinter import filedialog
+from tkinter import StringVar, filedialog
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from common.config import Config
@@ -83,7 +82,7 @@ class App(ctk.CTk):
         controls.grid_columnconfigure(3, weight=1)
 
         ctk.CTkLabel(controls, text="Backend").grid(row=0, column=0, padx=10, pady=7)
-        self.mode_var = ctk.StringVar(value=V4_MODE)
+        self.mode_var = StringVar(value=V4_MODE)
         self.mode_box = ctk.CTkOptionMenu(
             controls, values=[V4_MODE, LEGACY_MODE],
             variable=self.mode_var, command=self.change_mode
@@ -96,7 +95,7 @@ class App(ctk.CTk):
         self.url_entry.grid(row=0, column=3, padx=8, pady=7, sticky="ew")
 
         ctk.CTkLabel(controls, text="Swap model").grid(row=1, column=0, padx=10, pady=7)
-        self.model_var = ctk.StringVar(value=MODELS[0])
+        self.model_var = StringVar(value=MODELS[0])
         self.model_box = ctk.CTkOptionMenu(
             controls, values=MODELS, variable=self.model_var
         )
@@ -429,7 +428,7 @@ class App(ctk.CTk):
         try:
             future = asyncio.run_coroutine_threadsafe(self.disconnect(), self.loop)
             future.result(timeout=6)
-        except (FutureTimeout, Exception):
+        except Exception:
             logger.warning("Shutdown cleanup did not finish")
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.capture.release()
