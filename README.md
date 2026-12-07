@@ -71,6 +71,10 @@ For microphone testing, put on headphones, choose **Voice → Passthrough test**
 
 In a two-computer LAN test, Live Studio showed **30.0 FPS** on the return in passthrough mode and **25.0 FPS** with HyperSwap 1a 256 on an RTX 5000 Ada. The HyperSwap screenshot showed **33.36 ms** average server processing per frame and **135** stale frames dropped after **637** processed frames. These are readings from individual runs. Server processing time excludes capture, encoding, network transport, decoding, and display.
 
+![Whirl Live Studio showing the local webcam beside the HyperSwap return at 25 FPS](docs/images/whirl-hyperswap-lan.png)
+
+*HyperSwap 1a 256 running on the RTX 5000 Ada and returning to a second computer over WebRTC.*
+
 The browser preview returns video to Live Studio. The separate [desktop prototype](https://github.com/saintbrodie/whirl/tree/feature/facefusion-v4-webrtc) can send returned frames to an already installed virtual camera through `pyvirtualcam`.
 
 ## License
