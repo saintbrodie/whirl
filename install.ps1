@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [switch]$Force
+    [switch]$Force,
+    [ValidateSet("cuda", "cpu", "transport")]
+    [string]$Backend = "cuda"
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,7 +13,12 @@ $venvPython = Join-Path $venvDir "Scripts\python.exe"
 
 if ($Force -and (Test-Path $venvDir)) {
     Write-Host "Removing existing .venv..."
-    Remove-Item -Recurse -Force $venvDir
+    $resolvedVenv = (Resolve-Path -LiteralPath $venvDir).Path
+    $venvItem = Get-Item -LiteralPath $resolvedVenv -Force
+    if ($resolvedVenv -ne $venvDir -or $venvItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to remove a redirected .venv."
+    }
+    Remove-Item -Recurse -Force -LiteralPath $resolvedVenv
 }
 
 if (-not (Test-Path $venvPython)) {
@@ -48,7 +55,8 @@ $pythonVersion = & $venvPython -c "import sys; print('.'.join(map(str, sys.versi
 Write-Host "Using Python $pythonVersion"
 
 & $venvPython -m pip install --upgrade pip setuptools wheel
-& $venvPython -m pip install -r (Join-Path $PSScriptRoot "server\requirements.txt")
+if ($LASTEXITCODE -ne 0) { throw "Could not update pip." }
+& $venvPython -m server.install_dependencies --backend $Backend
 
 if ($LASTEXITCODE -ne 0) {
     throw "Dependency installation failed."

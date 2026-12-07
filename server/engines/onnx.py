@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ..inference import CUDA, providers, verify_session
 from .base import EngineInfo, FaceSwapEngine
 
 
@@ -33,22 +34,38 @@ class TrackedTarget:
 
 
 class InsightFaceRuntime:
-    def __init__(self, providers: list[str] | None = None) -> None:
+    def __init__(self) -> None:
         try:
             from insightface.app import FaceAnalysis
         except ImportError as exc:
             raise RuntimeError("insightface is required for face detection and recognition") from exc
 
-        self.providers = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self.providers = list(providers())
+        model_root = Path(os.getenv("WHIRL_INSIGHTFACE_ROOT", Path.home() / ".insightface"))
+        pack = model_root / "models" / "buffalo_l"
+        if not all((pack / name).is_file() for name in ("det_10g.onnx", "w600k_r50.onnx")):
+            raise RuntimeError("Install the InsightFace buffalo_l pack before selecting a face engine. See MODEL_LICENSES.md.")
         self.det_size = max(160, int(os.getenv("WHIRL_DET_SIZE", "384")))
         self.detect_interval = max(1, int(os.getenv("WHIRL_DETECT_INTERVAL", "15")))
         self.analyser = FaceAnalysis(
             name="buffalo_l",
+            root=str(model_root),
             allowed_modules=["detection", "recognition"],
             providers=self.providers,
         )
-        self.analyser.prepare(ctx_id=0, det_size=(self.det_size, self.det_size))
+        for name in ("detection", "recognition"):
+            model = self.analyser.models.get(name)
+            if model is None:
+                raise RuntimeError(f"InsightFace buffalo_l did not load its {name} model.")
+            self.verify_session(model.session, name)
+        self.analyser.prepare(
+            ctx_id=0 if self.providers[0] == CUDA else -1,
+            det_size=(self.det_size, self.det_size),
+        )
         self.detector = getattr(self.analyser, "det_model", None)
+
+    def verify_session(self, session, label: str) -> None:
+        verify_session(session, self.providers[0], label)
 
     def largest_face(self, image: np.ndarray):
         """Full analysis path used for the source image, where an embedding is required."""
@@ -203,12 +220,15 @@ class INSwapperEngine(FaceSwapEngine):
         self.swapper = insightface.model_zoo.get_model(
             str(model_path), providers=runtime.providers
         )
+        if self.swapper is None:
+            raise ValueError("Could not load the INSwapper model.")
+        runtime.verify_session(self.swapper.session, "INSwapper")
         self.info = EngineInfo(
             name="inswapper_128",
             label="INSwapper 128",
             family="inswapper",
             model_path=str(model_path),
-            license="Non-Commercial",
+            license="See InsightFace terms",
             input_size=128,
         )
 
@@ -249,7 +269,7 @@ class TwoInputOnnxEngine(FaceSwapEngine):
             import onnxruntime as ort
             from insightface.utils import face_align
         except ImportError as exc:
-            raise RuntimeError("onnxruntime-gpu and insightface are required") from exc
+            raise RuntimeError("ONNX Runtime and InsightFace are required") from exc
 
         self.spec = spec
         self.runtime = runtime
@@ -257,6 +277,7 @@ class TwoInputOnnxEngine(FaceSwapEngine):
         self.session = ort.InferenceSession(
             str(model_path), providers=runtime.providers
         )
+        runtime.verify_session(self.session, spec.label)
         self.input_names = {item.name for item in self.session.get_inputs()}
         self.output_names = [item.name for item in self.session.get_outputs()]
         self.info = EngineInfo(

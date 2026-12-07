@@ -21,7 +21,7 @@ if [[ ! -x .venv/bin/python ]]; then
 fi
 
 .venv/bin/python -m pip install --upgrade pip setuptools wheel
-.venv/bin/python -m pip install -r server/requirements.txt
+.venv/bin/python -m server.install_dependencies "$@"
 
 echo
 echo "Whirl is installed in .venv."

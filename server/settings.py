@@ -10,7 +10,7 @@ from aiortc import RTCConfiguration, RTCIceServer
 
 @dataclass(frozen=True)
 class Settings:
-    host: str = os.getenv("WHIRL_HOST", "0.0.0.0")
+    host: str = os.getenv("WHIRL_HOST", "127.0.0.1")
     port: int = int(os.getenv("WHIRL_PORT", "8080"))
     models_dir: Path = Path(os.getenv("WHIRL_MODELS_DIR", "models")).resolve()
     stun_url: str = os.getenv("WHIRL_STUN_URL", "stun:stun.l.google.com:19302")
