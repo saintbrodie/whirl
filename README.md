@@ -125,3 +125,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 The tests cover frame-tag validation, in-flight latency tracking, and the
 FaceFusion session/asset/state/stream HTTP flow with mocked responses. Live
 GPU compatibility remains to be verified on a real server.
+
+## License
+
+Whirl’s code is available under the [MIT license](LICENSE). FaceFusion, virtual-camera backends, and model weights have their own terms. This checkout does not include the FaceFusion service, a virtual-camera driver, or model weights. See the [browser edition’s model notes](https://github.com/saintbrodie/whirl/blob/main/MODEL_LICENSES.md) for the InsightFace and HyperSwap terms.
