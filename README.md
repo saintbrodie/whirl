@@ -61,7 +61,7 @@ Browsers require a secure context to open cameras and microphones. On a trusted 
 ssh -N -L 8080:127.0.0.1:8080 USER@GPU_HOST
 ```
 
-Open [Live Studio](http://localhost:8080/) on the client. The SSH tunnel carries HTTP signaling. The peers still need a usable WebRTC media path between the two machines. A trusted HTTPS reverse proxy is another way to serve the page.
+On the client, open `http://localhost:8080/` in your browser. The SSH tunnel carries HTTP signaling. The peers still need a usable WebRTC media path between the two machines. A trusted HTTPS reverse proxy is another way to serve the page.
 
 Whirl’s HTTP listener defaults to `127.0.0.1:8080`. Set `WHIRL_HOST` explicitly if you need to bind the development server to a LAN address. The session API has no authentication. Keep this preview on a trusted network. `WHIRL_STUN_URL` configures STUN, and `WHIRL_TURN_URL`, `WHIRL_TURN_USERNAME`, and `WHIRL_TURN_CREDENTIAL` configure an optional relay. Use dedicated credentials when setting up TURN.
 
